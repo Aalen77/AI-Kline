@@ -50,31 +50,38 @@ class StockDataFetcher:
             start_date = (datetime.now() - timedelta(days=365)).strftime('%Y%m%d')
         
         try:
-            # 使用akshare获取股票历史数据
-            stock_data = ak.stock_zh_a_hist(symbol=stock_code, period="daily", 
-                                           start_date=start_date, end_date=self.today, 
-                                           adjust="qfq")
-            
-            # 重命名列以便后续处理
-            stock_data.rename(columns={
-                '日期': 'date',
-                '开盘': 'open',
-                '收盘': 'close',
-                '最高': 'high',
-                '最低': 'low',
-                '成交量': 'volume',
-                '成交额': 'amount',
-                '振幅': 'amplitude',
-                '涨跌幅': 'pct_change',
-                '涨跌额': 'change',
-                '换手率': 'turnover'
-            }, inplace=True)
-            
-            # 将日期列转换为日期时间格式
+            # 转换为腾讯数据源所需的代码格式（sz000001 / sh600000）
+            if stock_code.startswith(('0', '2', '3')):
+                tx_code = f'sz{stock_code}'
+            elif stock_code.startswith(('6', '9')):
+                tx_code = f'sh{stock_code}'
+            else:
+                tx_code = stock_code
+
+            # 使用腾讯数据源（东方财富API在大陆以外网络不稳定）
+            stock_data = ak.stock_zh_a_hist_tx(
+                symbol=tx_code,
+                start_date=start_date,
+                end_date=self.today,
+                adjust='qfq'
+            )
+
+            # 腾讯数据源列名已是英文，但需要映射为统一名称
+            # amount 实际上是成交量（手），重命名为 volume
+            col_map = {
+                'amount': 'volume',
+                'date': 'date',
+                'open': 'open',
+                'close': 'close',
+                'high': 'high',
+                'low': 'low',
+            }
+            rename_map = {k: v for k, v in col_map.items() if k in stock_data.columns}
+            stock_data.rename(columns=rename_map, inplace=True)
+
             stock_data['date'] = pd.to_datetime(stock_data['date'])
-            
             return stock_data
-            
+
         except Exception as e:
             print(f"获取股票数据时出错: {e}")
             return pd.DataFrame()

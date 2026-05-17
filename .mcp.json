@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "ai-kline": {
+      "type": "stdio",
+      "command": "python",
+      "args": ["E:/cur/AI-Kline/mcp_server.py"]
+    }
+  }
+}

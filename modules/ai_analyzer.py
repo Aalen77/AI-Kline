@@ -1,152 +1,75 @@
 import os
-from PIL import Image
-from openai import OpenAI
-# from google import genai
-# from google.genai import types
-import pandas as pd
+import sys
 import json
+import subprocess
 from datetime import datetime
-import io
-import base64
-import threading
-import logging
 from dotenv import load_dotenv
-
-
-# 配置日志以调试线程问题
-logging.basicConfig(level=logging.DEBUG, format='%(threadName)s: %(message)s')
 
 load_dotenv()
 
 API_KEY = os.getenv("API_KEY")
-BASE_URL = os.getenv("BASE_URL", "https://api.x.ai/v1")
-MODEL_NAME = os.getenv("MODEL_NAME", "grok-2-vision-1212")  # 默认模型名称
+BASE_URL = os.getenv("BASE_URL", "https://api.deepseek.com")
+MODEL_NAME = os.getenv("MODEL_NAME", "deepseek-v4-pro")
 
 class AIAnalyzer:
-    """
-    AI分析类，负责使用Gemini API分析股票数据并预测未来走势
-    """
-    
+    """AI分析类，使用DeepSeek API分析股票数据并预测走势"""
+
     def __init__(self):
-        # 初始化Gemini API
-        if API_KEY:
-            # self.client = genai.Client(api_key=api_key)
-            # Initialize OpenAI client with API key
-            self.client = OpenAI(
-                api_key=API_KEY,
-                base_url=BASE_URL,
-            )
-        else:
+        if not API_KEY:
             print("警告: 未设置API_KEY环境变量，AI分析功能将无法使用")
-            print("请在.env文件中添加: API_KEY=your_api_key")
     
     def analyze(self, stock_data, indicators, financial_data, news_data, stock_code, save_path):
-        """
-        使用Gemini分析股票数据并预测未来走势
-        
-        参数:
-            stock_data (pandas.DataFrame): 股票历史数据
-            indicators (dict): 技术指标数据
-            financial_data (dict): 财务数据
-            news_data (list): 新闻数据
-            stock_code (str): 股票代码
-            
-        返回:
-            str: 分析结果文本
-        """
-        if not os.getenv("API_KEY"):
+        if not API_KEY:
             return "错误: 未设置API_KEY环境变量，无法使用AI分析功能。请在.env文件中添加API_KEY。"
-        
+
         try:
-            # 记录当前线程以调试
-            logging.debug(f"运行 analyze 方法的线程: {threading.current_thread().name}")
-            
             # 获取股票名称
             try:
                 import akshare as ak
                 stock_info = ak.stock_individual_info_em(symbol=stock_code)
-                if not stock_info.empty:
-                    stock_name = stock_info.loc[stock_info['item'] == '股票简称', 'value'].values[0]
-                else:
-                    stock_name = stock_code
+                stock_name = stock_info.loc[stock_info['item'] == '股票简称', 'value'].values[0] if not stock_info.empty else stock_code
             except:
                 stock_name = stock_code
-            
-            # 准备分析数据
+
             analysis_data = self._prepare_analysis_data(stock_data, indicators, financial_data, news_data, stock_code, stock_name)
-            
-            # 构建提示词
             prompt = self._build_prompt(analysis_data, stock_code, stock_name)
 
+            # 通过子进程调用 API（绕过 Flask 进程内网络限制）
+            # 用临时文件传 prompt，避免 subprocess 管道编码问题
+            import tempfile
+            worker = os.path.join(os.path.dirname(__file__), 'api_worker.py')
+            with tempfile.NamedTemporaryFile(mode='w', suffix='.txt', encoding='utf-8', delete=False) as tf:
+                tf.write(prompt)
+                tmp_path = tf.name
 
-            image_path = os.path.join(save_path, f"charts/{stock_code}_technical_analysis.png")
-            logging.debug(f"打开图像: {image_path}")
-            # image = Image.open(image_path)
-            img = Image.open(image_path)
             try:
-                buffered = io.BytesIO()
-                img.save(buffered, format="PNG")
-                img_base64 = base64.b64encode(buffered.getvalue()).decode("utf-8")
+                # 将 API 配置通过环境变量传给子进程，避免子进程找不到 .env
+                env = os.environ.copy()
+                env['API_KEY'] = API_KEY or ''
+                env['BASE_URL'] = BASE_URL
+                env['MODEL_NAME'] = MODEL_NAME
+                result = subprocess.run(
+                    [sys.executable, worker, tmp_path],
+                    capture_output=True,
+                    timeout=200,
+                    encoding='utf-8',
+                    errors='replace',
+                    env=env,
+                )
+                if result.returncode != 0:
+                    err = result.stderr.strip()
+                    # 尝试读取 stdout 中可能的错误信息
+                    if not err and result.stdout.strip():
+                        err = result.stdout.strip()
+                    raise RuntimeError(err or f'子进程返回码 {result.returncode}')
+                analysis_result = result.stdout.strip()
             finally:
-                logging.debug("关闭图像")
-                img.close()  # 显式关闭图像以避免延迟清理
-                
-            # 调用Gemini API
-            # response = self.client.models.generate_content(
-            #     model="gemini-2.5-flash-preview-04-17",
-            #     config=types.GenerateContentConfig(
-            #         system_instruction="你是一位专业的股票分析师，请基于以下数据分析股票的K线图和基本面情况，并预测上涨的概率。",
-            #         temperature=0,
-            #         top_p=0.95,
-            #         top_k=1,
-            #         candidate_count=1,
-            #         seed=5,
-            #         presence_penalty=0.0,
-            #         frequency_penalty=0.0,
-            #     ),
-            #     contents=[image, prompt]
-            # )
-            response = self.client.chat.completions.create(
-                model=MODEL_NAME,  # Replace with an appropriate OpenAI-compatible model
-                messages=[
-                    {
-                        "role": "system",
-                        "content": "你是一位专业的股票分析师，请基于以下数据分析股票的K线图和基本面情况，并预测上涨的概率。"
-                    },
-                    {
-                        "role": "user",
-                        "content": [
-                            {"type": "text", "text": prompt},
-                            {
-                                "type": "image_url",
-                                "image_url": {
-                                    "url": f"data:image/png;base64,{img_base64}"
-                                }
-                            }
-                        ]  # Assuming image is properly formatted
-                    }
-                ],
-                temperature=0,
-                top_p=0.95,
-                n=1,  # Equivalent to candidate_count
-                seed=5,
-                presence_penalty=0.0,
-                frequency_penalty=0.0
-            )
-            
-            # 处理响应
-            # analysis_result = response.text
-            # 处理响应
-            analysis_result = response.choices[0].message.content
-            
-            # 添加时间戳和免责声明
+                os.unlink(tmp_path)
+
             current_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             disclaimer = "\n\n免责声明：本分析报告由AI自动生成，仅供参考，不构成任何投资建议。投资有风险，入市需谨慎。"
-            
-            full_result = f"# {stock_name}({stock_code}) AI预测概率\n\n生成时间: {current_time}\n\n{analysis_result}\n\n{disclaimer}"
-            
-            return full_result
-            
+            return f"# {stock_name}({stock_code}) AI预测概率\n\n生成时间: {current_time}\n\n{analysis_result}\n\n{disclaimer}"
+
         except Exception as e:
             return f"AI分析过程中出错: {str(e)}"
     

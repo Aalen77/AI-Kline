@@ -19,8 +19,8 @@ mcp = FastMCP("AI-Kline")
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-# 加载环境变量
-load_dotenv()
+# 加载环境变量（使用脚本所在目录的 .env）
+load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), '.env'))
 
 @mcp.tool()
 async def ashare_analysis(symbol: str
@@ -130,5 +130,4 @@ def pattern_run(symbol: str, period: str = '1年', save_path: str = './output') 
     return analysis_result 
 
 if __name__ == "__main__":
-    # mcp.run(transport='stdio')
-    mcp.run(transport='streamable-http')
+    mcp.run(transport='stdio')
